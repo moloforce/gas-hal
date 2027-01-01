@@ -1,5 +1,6 @@
 import os
 import json
+import time
 import hashlib
 import feedparser
 import requests
@@ -15,7 +16,8 @@ X_ACCESS_TOKEN_SECRET = os.environ.get("X_ACCESS_TOKEN_SECRET")
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
 
 STATE_FILE = "sent_transfers.json"
-MAX_TWEETS_PER_RUN = 1
+MAX_TWEETS_PER_RUN = 5  # Aynı saatte 5 bomba transfer gelirse hepsini yakalar
+SLEEP_SECONDS = 60      # Spam filtresine takılmamak için iki tweet arası bekleme süresi
 TEMP_IMAGE = "temp_transfer.jpg"
 
 RSS_FEEDS = [
@@ -61,7 +63,7 @@ def is_valid_image_url(url):
     return not any(bad in lower_url for bad in BAD_IMAGE_WORDS)
 
 def extract_image_url(entry):
-    # 1. Önce RSS içindeki media:content veya enclosure etiketlerine bak
+    # 1. Önce RSS içindeki media:content / thumbnail / enclosure etiketlerine bak
     if "media_content" in entry and len(entry.media_content) > 0:
         url = entry.media_content[0].get("url", "")
         if is_valid_image_url(url):
@@ -181,6 +183,9 @@ def main():
         try:
             feed = feedparser.parse(url)
             for entry in feed.entries[:10]:
+                if tweets_posted >= MAX_TWEETS_PER_RUN:
+                    break
+
                 title = entry.get("title", "")
                 summary = entry.get("summary", "")
                 news_id = make_hash(title)
@@ -190,7 +195,7 @@ def main():
 
                 if is_transfer_news(title, summary):
                     print(f"Yeni transfer haberi bulundu: {title}")
-                    
+
                     image_url = extract_image_url(entry)
                     image_path = download_image(image_url) if image_url else None
 
@@ -205,12 +210,18 @@ def main():
                     sent_hashes.append(news_id)
                     save_sent(sent_hashes)
                     tweets_posted += 1
-                    break
+
+                    if tweets_posted < MAX_TWEETS_PER_RUN:
+                        print(f"Spam olmaması için {SLEEP_SECONDS} saniye bekleniyor...")
+                        time.sleep(SLEEP_SECONDS)
+
         except Exception as e:
             print(f"RSS okuma hatası ({url}): {e}")
 
     if tweets_posted == 0:
         print("Paylaşılacak yeni transfer haberi bulunamadı.")
+    else:
+        print(f"Toplam {tweets_posted} transfer haberi paylaşıldı.")
 
 if __name__ == "__main__":
     main()
