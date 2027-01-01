@@ -2,3 +2,4 @@ tweepy
 feedparser
 groq
 requests
+beautifulsoup4
