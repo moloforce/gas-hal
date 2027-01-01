@@ -2,9 +2,8 @@ name: Gasteci Halit Transfer Botu
 
 on:
   schedule:
-    # Her saat başı çalışır (kredi kontrolü için ideal; istersen */30 yapabilirsin)
-    - cron: '0 * * * *'
-  workflow_dispatch: # İstediğin zaman manuel test etmeni sağlar
+    - cron: '0 * * * *' # Her saat başı çalışır (7/24)
+  workflow_dispatch:      # Manuel test için "Run workflow" butonu
 
 permissions:
   contents: write
@@ -12,6 +11,7 @@ permissions:
 jobs:
   run-bot:
     runs-on: ubuntu-latest
+
     steps:
       - name: Depoyu çek
         uses: actions/checkout@v4
@@ -22,23 +22,22 @@ jobs:
           python-version: '3.11'
 
       - name: Kütüphaneleri yükle
-        run: pip install -r requirements.txt
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
 
       - name: Botu çalıştır
         env:
-          X_API_KEY: ${{ secrets.X_API_KEY }}
-          X_API_SECRET: ${{ secrets.X_API_SECRET }}
-          X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
-          X_ACCESS_TOKEN_SECRET: ${{ secrets.X_ACCESS_TOKEN_SECRET }}
+          X_OAUTH2_TOKEN: ${{ secrets.X_OAUTH2_TOKEN }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: python transfer_botu.py
 
       - name: sent_transfers.json dosyasını kaydet
         run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
           if [ -f sent_transfers.json ]; then
-            git config user.name "Gasteci Halit Bot"
-            git config user.email "bot@users.noreply.github.com"
             git add sent_transfers.json
-            git diff --staged --quiet || git commit -m "sent_transfers.json güncellendi"
+            git commit -m "Güncelleme: sent_transfers.json [skip ci]" || exit 0
             git push
           fi
