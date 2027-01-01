@@ -4,15 +4,11 @@ import time
 import hashlib
 import feedparser
 import requests
-import tweepy
 from bs4 import BeautifulSoup
 from groq import Groq
 
 # API Anahtarları (GitHub Secrets üzerinden gelir)
-X_API_KEY = os.environ.get("X_API_KEY")
-X_API_SECRET = os.environ.get("X_API_SECRET")
-X_ACCESS_TOKEN = os.environ.get("X_ACCESS_TOKEN")
-X_ACCESS_TOKEN_SECRET = os.environ.get("X_ACCESS_TOKEN_SECRET")
+X_OAUTH2_TOKEN = os.environ.get("X_OAUTH2_TOKEN")
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
 
 STATE_FILE = "sent_transfers.json"
@@ -63,7 +59,6 @@ def is_valid_image_url(url):
     return not any(bad in lower_url for bad in BAD_IMAGE_WORDS)
 
 def extract_image_url(entry):
-    # 1. Önce RSS içindeki media:content / thumbnail / enclosure etiketlerine bak
     if "media_content" in entry and len(entry.media_content) > 0:
         url = entry.media_content[0].get("url", "")
         if is_valid_image_url(url):
@@ -79,7 +74,6 @@ def extract_image_url(entry):
         if is_valid_image_url(url):
             return url
 
-    # 2. RSS'te yoksa haberin kendi sayfasına girip og:image (ana kapak fotoğrafı) çek
     link = entry.get("link", "")
     if link:
         try:
@@ -107,7 +101,6 @@ def download_image(url):
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
         res = requests.get(url, headers=headers, timeout=10)
         if res.status_code == 200 and "image" in res.headers.get("Content-Type", ""):
-            # Çok küçük (logo/ikon gibi) dosyaları ele (en az 15 KB olsun)
             if len(res.content) < 15000:
                 print("Görsel çok küçük, atlanıyor.")
                 return None
@@ -121,7 +114,6 @@ def download_image(url):
 def generate_tweet(title, summary):
     client = Groq(api_key=GROQ_API_KEY)
 
-    # Hesapta açık olan modelleri otomatik çek
     try:
         available_models = [m.id for m in client.models.list().data]
         preferred = [
@@ -141,7 +133,7 @@ def generate_tweet(title, summary):
         print(f"Kullanılan Groq modeli: {selected_model}")
     except Exception as e:
         print(f"Model listesi alınamadı, varsayılan deneniyor: {e}")
-        selected_model = "llama-3.3-70b-versatile"
+        selected_model = "openai/gpt-oss-20b"
 
     prompt = f"""Sen X'te (Twitter) futbol transfer haberleri paylaşan 'Gasteci Halit' adında samimi, sıcakkanlı, esprili ve güvenilir bir spor gazetecisisin.
 
@@ -169,32 +161,50 @@ Haber Başlığı: {title}
     return tweet
 
 def post_to_x(tweet_text, image_path=None):
+    headers = {"Authorization": f"Bearer {X_OAUTH2_TOKEN}"}
     media_ids = None
+
     if image_path and os.path.exists(image_path):
         try:
-            # Görsel yükleme X API v1.1 üzerinden yapılır
-            auth = tweepy.OAuth1UserHandler(
-                X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_TOKEN_SECRET
-            )
-            api_v1 = tweepy.API(auth)
-            media = api_v1.media_upload(filename=image_path)
-            media_ids = [media.media_id]
-            print("Fotoğraf X'e başarıyla yüklendi.")
+            with open(image_path, "rb") as f:
+                files = {"media": f}
+                data = {"media_category": "tweet_image"}
+                upload_res = requests.post(
+                    "https://api.x.com/2/media/upload",
+                    headers=headers,
+                    files=files,
+                    data=data,
+                    timeout=20,
+                )
+            if upload_res.status_code in (200, 201, 202):
+                media_id = upload_res.json().get("data", {}).get("id")
+                if media_id:
+                    media_ids = [media_id]
+                    print("Fotoğraf X'e başarıyla yüklendi (OAuth 2.0).")
+            else:
+                print(f"Fotoğraf yükleme hatası (düz metin atılacak): {upload_res.status_code} {upload_res.text}")
         except Exception as e:
             print(f"Fotoğraf yükleme hatası (düz metin atılacak): {e}")
 
-    client = tweepy.Client(
-        consumer_key=X_API_KEY,
-        consumer_secret=X_API_SECRET,
-        access_token=X_ACCESS_TOKEN,
-        access_token_secret=X_ACCESS_TOKEN_SECRET,
+    payload = {"text": tweet_text}
+    if media_ids:
+        payload["media"] = {"media_ids": media_ids}
+
+    res = requests.post(
+        "https://api.x.com/2/tweets",
+        headers={**headers, "Content-Type": "application/json"},
+        json=payload,
+        timeout=20,
     )
-    response = client.create_tweet(text=tweet_text, media_ids=media_ids)
-    print(f"Tweet paylaşıldı! ID: {response.data['id']}")
+    if res.status_code in (200, 201):
+        tweet_id = res.json().get("data", {}).get("id")
+        print(f"Tweet paylaşıldı! ID: {tweet_id}")
+    else:
+        raise Exception(f"Tweet atılamadı: {res.status_code} - {res.text}")
 
 def main():
-    if not all([X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_TOKEN_SECRET, GROQ_API_KEY]):
-        print("Hata: API anahtarlarından biri veya birkaçı eksik!")
+    if not X_OAUTH2_TOKEN or not GROQ_API_KEY:
+        print("Hata: X_OAUTH2_TOKEN veya GROQ_API_KEY eksik!")
         return
 
     sent_hashes = load_sent()
