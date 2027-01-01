@@ -120,6 +120,29 @@ def download_image(url):
 
 def generate_tweet(title, summary):
     client = Groq(api_key=GROQ_API_KEY)
+
+    # Hesapta açık olan modelleri otomatik çek
+    try:
+        available_models = [m.id for m in client.models.list().data]
+        preferred = [
+            "llama-3.1-8b-instant",
+            "llama-3.3-70b-versatile",
+            "openai/gpt-oss-20b",
+            "mixtral-8x7b-32768",
+            "gemma2-9b-it",
+        ]
+        selected_model = next((m for m in preferred if m in available_models), None)
+        if not selected_model:
+            text_models = [
+                m for m in available_models
+                if "whisper" not in m.lower() and "guard" not in m.lower()
+            ]
+            selected_model = text_models[0] if text_models else available_models[0]
+        print(f"Kullanılan Groq modeli: {selected_model}")
+    except Exception as e:
+        print(f"Model listesi alınamadı, varsayılan deneniyor: {e}")
+        selected_model = "llama-3.3-70b-versatile"
+
     prompt = f"""Sen X'te (Twitter) futbol transfer haberleri paylaşan 'Gasteci Halit' adında samimi, sıcakkanlı, esprili ve güvenilir bir spor gazetecisisin.
 
 Aşağıdaki haberi oku ve takipçilerine kendi ağzından aktar.
@@ -135,7 +158,7 @@ Haber Başlığı: {title}
 Özet: {summary}"""
 
     response = client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
+        model=selected_model,
         messages=[{"role": "user", "content": prompt}],
         temperature=0.7,
         max_tokens=150,
