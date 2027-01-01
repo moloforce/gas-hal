@@ -2,7 +2,9 @@ import os
 import json
 import hashlib
 import feedparser
+import requests
 import tweepy
+from bs4 import BeautifulSoup
 from groq import Groq
 
 # API Anahtarları (GitHub Secrets üzerinden gelir)
@@ -13,23 +15,24 @@ X_ACCESS_TOKEN_SECRET = os.environ.get("X_ACCESS_TOKEN_SECRET")
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
 
 STATE_FILE = "sent_transfers.json"
-MAX_TWEETS_PER_RUN = 1  # Kredi tasarrufu ve spam olmaması için her çalışmada en fazla 1 tweet
+MAX_TWEETS_PER_RUN = 1
+TEMP_IMAGE = "temp_transfer.jpg"
 
-# Ücretsiz ve güvenilir futbol / transfer RSS kaynakları
 RSS_FEEDS = [
     "https://www.ntvspor.net/rss/kategori/futbol",
     "https://www.sporx.com/rss/futbol.xml",
     "https://feeds.bbci.co.uk/sport/football/rss.xml",
-    "https://www.skysports.com/rss/12040",  # Sky Sports Transfer Centre
+    "https://www.skysports.com/rss/12040",
 ]
 
-# Transfer haberi olduğunu anlamak için anahtar kelimeler
 TRANSFER_KEYWORDS = [
     "transfer", "imza", "anlaştı", "anlaşma", "kiralık", "kiraladı",
     "bonservis", "sözleşme", "resmi", "açıkladı", "kadrosuna kattı",
     "vedalaştı", "ayrıldı", "teklif", "here we go", "signs", "signed",
     "deal", "loan", "bid", "agree", "joins", "move to"
 ]
+
+BAD_IMAGE_WORDS = ["logo", "icon", "avatar", "placeholder", "default", "banner", ".svg", ".gif", "1x1"]
 
 def load_sent():
     if os.path.exists(STATE_FILE):
@@ -41,7 +44,6 @@ def load_sent():
     return []
 
 def save_sent(sent_list):
-    # Dosya çok büyümesin diye son 500 haberi tut
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(sent_list[-500:], f, ensure_ascii=False, indent=2)
 
@@ -51,6 +53,68 @@ def make_hash(text):
 def is_transfer_news(title, summary):
     combined = f"{title} {summary}".lower()
     return any(kw in combined for kw in TRANSFER_KEYWORDS)
+
+def is_valid_image_url(url):
+    if not url or not url.startswith("http"):
+        return False
+    lower_url = url.lower()
+    return not any(bad in lower_url for bad in BAD_IMAGE_WORDS)
+
+def extract_image_url(entry):
+    # 1. Önce RSS içindeki media:content veya enclosure etiketlerine bak
+    if "media_content" in entry and len(entry.media_content) > 0:
+        url = entry.media_content[0].get("url", "")
+        if is_valid_image_url(url):
+            return url
+
+    if "media_thumbnail" in entry and len(entry.media_thumbnail) > 0:
+        url = entry.media_thumbnail[0].get("url", "")
+        if is_valid_image_url(url):
+            return url
+
+    if "enclosures" in entry and len(entry.enclosures) > 0:
+        url = entry.enclosures[0].get("href", "")
+        if is_valid_image_url(url):
+            return url
+
+    # 2. RSS'te yoksa haberin kendi sayfasına girip og:image (ana kapak fotoğrafı) çek
+    link = entry.get("link", "")
+    if link:
+        try:
+            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+            res = requests.get(link, headers=headers, timeout=10)
+            if res.status_code == 200:
+                soup = BeautifulSoup(res.text, "html.parser")
+                og_img = soup.find("meta", property="og:image")
+                if og_img and og_img.get("content"):
+                    url = og_img["content"]
+                    if is_valid_image_url(url):
+                        return url
+                tw_img = soup.find("meta", attrs={"name": "twitter:image"})
+                if tw_img and tw_img.get("content"):
+                    url = tw_img["content"]
+                    if is_valid_image_url(url):
+                        return url
+        except Exception as e:
+            print(f"Sayfadan görsel çekilemedi ({link}): {e}")
+
+    return None
+
+def download_image(url):
+    try:
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+        res = requests.get(url, headers=headers, timeout=10)
+        if res.status_code == 200 and "image" in res.headers.get("Content-Type", ""):
+            # Çok küçük (logo/ikon gibi) dosyaları ele (en az 15 KB olsun)
+            if len(res.content) < 15000:
+                print("Görsel çok küçük, atlanıyor.")
+                return None
+            with open(TEMP_IMAGE, "wb") as f:
+                f.write(res.content)
+            return TEMP_IMAGE
+    except Exception as e:
+        print(f"Görsel indirilemedi: {e}")
+    return None
 
 def generate_tweet(title, summary):
     client = Groq(api_key=GROQ_API_KEY)
@@ -75,19 +139,32 @@ Haber Başlığı: {title}
         max_tokens=150,
     )
     tweet = response.choices[0].message.content.strip()
-    # Güvenlik önlemi: 280 karakteri geçerse kırp
     if len(tweet) > 280:
         tweet = tweet[:277] + "..."
     return tweet
 
-def post_to_x(tweet_text):
+def post_to_x(tweet_text, image_path=None):
+    media_ids = None
+    if image_path and os.path.exists(image_path):
+        try:
+            # Görsel yükleme X API v1.1 üzerinden yapılır
+            auth = tweepy.OAuth1UserHandler(
+                X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_TOKEN_SECRET
+            )
+            api_v1 = tweepy.API(auth)
+            media = api_v1.media_upload(filename=image_path)
+            media_ids = [media.media_id]
+            print("Fotoğraf X'e başarıyla yüklendi.")
+        except Exception as e:
+            print(f"Fotoğraf yükleme hatası (düz metin atılacak): {e}")
+
     client = tweepy.Client(
         consumer_key=X_API_KEY,
         consumer_secret=X_API_SECRET,
         access_token=X_ACCESS_TOKEN,
         access_token_secret=X_ACCESS_TOKEN_SECRET,
     )
-    response = client.create_tweet(text=tweet_text)
+    response = client.create_tweet(text=tweet_text, media_ids=media_ids)
     print(f"Tweet paylaşıldı! ID: {response.data['id']}")
 
 def main():
@@ -113,10 +190,18 @@ def main():
 
                 if is_transfer_news(title, summary):
                     print(f"Yeni transfer haberi bulundu: {title}")
+                    
+                    image_url = extract_image_url(entry)
+                    image_path = download_image(image_url) if image_url else None
+
                     tweet_text = generate_tweet(title, summary)
                     print(f"Üretilen tweet:\n{tweet_text}\n")
 
-                    post_to_x(tweet_text)
+                    post_to_x(tweet_text, image_path)
+
+                    if image_path and os.path.exists(image_path):
+                        os.remove(image_path)
+
                     sent_hashes.append(news_id)
                     save_sent(sent_hashes)
                     tweets_posted += 1
