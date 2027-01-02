@@ -28,16 +28,16 @@ jobs:
 
       - name: Botu çalıştır
         env:
-          X_OAUTH2_TOKEN: ${{ secrets.X_OAUTH2_TOKEN }}
+          X_CLIENT_ID: ${{ secrets.X_CLIENT_ID }}
+          X_CLIENT_SECRET: ${{ secrets.X_CLIENT_SECRET }}
+          X_REFRESH_TOKEN: ${{ secrets.X_REFRESH_TOKEN }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: python transfer_botu.py
 
-      - name: sent_transfers.json dosyasını kaydet
+      - name: Dosyaları kaydet
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          if [ -f sent_transfers.json ]; then
-            git add sent_transfers.json
-            git commit -m "Güncelleme: sent_transfers.json [skip ci]" || exit 0
-            git push
-          fi
+          git add sent_transfers.json x_tokens.json 2>/dev/null || true
+          git commit -m "Güncelleme: bot verileri [skip ci]" || exit 0
+          git push
